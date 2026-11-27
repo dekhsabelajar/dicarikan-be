@@ -1,0 +1,23 @@
+{
+  "whitespace": {
+    "weights": {
+      "demand": 0.35,
+      "supply": 0.30,
+      "digitalGap": 0.35
+    },
+    "thresholds": {
+      "highOpportunity": 60,
+      "potential": 42
+    },
+    "minBusinessesForReliable": 3
+  },
+  "businessScale": {
+    "minEntitiesSameDomain": 2,
+    "minEntitiesSameBrand": 3,
+    "brandNameSimilarityThreshold": 0.92
+  },
+  "deduplication": {
+    "fallbackNameSimilarityThreshold": 0.90,
+    "fallbackMaxDistanceMeters": 50
+  }
+}

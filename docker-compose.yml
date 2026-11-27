@@ -1,0 +1,62 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-dicarikan}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dicarikan}
+      POSTGRES_DB: ${POSTGRES_DB:-dicarikan}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dicarikan} -d ${POSTGRES_DB:-dicarikan}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PORT: 5000
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-dicarikan}:${POSTGRES_PASSWORD:-dicarikan}@db:5432/${POSTGRES_DB:-dicarikan}?schema=public
+      JWT_SECRET: ${JWT_SECRET:-change-this-production-jwt-secret-key}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:8080}
+      STALE_AFTER_DAYS: ${STALE_AFTER_DAYS:-30}
+    ports:
+      - "5000:5000"
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-dicarikan}:${POSTGRES_PASSWORD:-dicarikan}@db:5432/${POSTGRES_DB:-dicarikan}?schema=public
+      STALE_AFTER_DAYS: ${STALE_AFTER_DAYS:-30}
+      SCRAPER_CONCURRENCY: ${SCRAPER_CONCURRENCY:-2}
+      SCRAPER_PROXY_URL: ${SCRAPER_PROXY_URL:-}
+      SCRAPER_HEADLESS: ${SCRAPER_HEADLESS:-true}
+
+  web:
+    build:
+      context: ../dicarikan-fe
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "8080:80"
+
+volumes:
+  pgdata:

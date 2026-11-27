@@ -1,0 +1,30 @@
+# Dependencies & Build
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Environment & Credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+credentials*.json
+service-account*.json
+
+# AI Agent & Skills setup (local only)
+.agents/
+.agent/
+_agents/
+_agent/
+AGENTS.md
+GEMINI.md
+CLAUDE.md
+
+# Logs & OS
+logs/
+*.log
+.DS_Store
+Thumbs.db

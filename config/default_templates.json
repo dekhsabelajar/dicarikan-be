@@ -1,0 +1,5 @@
+{
+  "intro": "Halo tim {nama_usaha}, perkenalkan saya {nama_pengguna}. Saya melihat usaha {kategori} Anda di {kecamatan}, {wilayah} memiliki ulasan pelanggan yang baik. Saya membantu UMKM lokal meningkatkan visibilitas online melalui website profesional yang mudah ditemukan calon pelanggan. Apakah ada waktu luang minggu ini untuk diskusi singkat?",
+  "reminder_1": "Halo tim {nama_usaha}, izin menindaklanjuti pesan saya sebelumnya terkait pengembangan kehadiran digital untuk usaha {kategori} Anda di {kecamatan}. Jika berkenan, saya bisa kirimkan contoh konsep singkat yang relevan. Terima kasih.",
+  "reminder_2": "Halo tim {nama_usaha}, ini pesan tindak lanjut terakhir dari saya ({nama_pengguna}). Bila saat ini belum membutuhkan layanan website untuk {nama_usaha}, tidak masalah sama sekali. Semoga usahanya di {wilayah} semakin berkembang. Terima kasih."
+}

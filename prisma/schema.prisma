@@ -1,0 +1,233 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum BatchStatus {
+  queued
+  running
+  completed
+  partial
+  failed
+  cancelled
+}
+
+enum ScrapeTaskStatus {
+  pending
+  running
+  done
+  failed
+}
+
+enum BusinessScale {
+  UMKM_Tunggal          @map("UMKM Tunggal")
+  Jaringan_Multi_Cabang @map("Jaringan / Multi-Cabang")
+}
+
+enum ContactStatus {
+  Belum_Dihubungi            @map("Belum Dihubungi")
+  Pesan_Perkenalan_Terkirim  @map("Pesan Perkenalan Terkirim")
+  Reminder_1_Terkirim        @map("Reminder 1 Terkirim")
+  Reminder_2_Terkirim        @map("Reminder 2 Terkirim")
+}
+
+enum ReactionLabel {
+  Belum_Dijawab @map("Belum Dijawab")
+  Positif
+  Netral
+  Negatif
+}
+
+enum LeadEventType {
+  status_changed
+  reaction_changed
+  note_changed
+  dnc_changed
+}
+
+enum TemplateKind {
+  intro
+  reminder_1
+  reminder_2
+}
+
+model User {
+  id           String            @id @default(cuid())
+  name         String
+  email        String            @unique
+  passwordHash String            @map("password_hash")
+  createdAt    DateTime          @default(now()) @map("created_at")
+
+  sessions     SearchSession[]
+  batches      SearchBatch[]
+  leads        Lead[]
+  templates    MessageTemplate[]
+
+  @@map("Users")
+}
+
+model Business {
+  id             String      @id @default(cuid())
+  gmapsPlaceId   String?     @unique @map("gmaps_place_id")
+  name           String
+  normalizedName String      @map("normalized_name")
+  category       String
+  rating         Float       @default(0)
+  reviewsCount   Int         @default(0) @map("reviews_count")
+  phoneRaw       String?     @map("phone_raw")
+  phoneE164      String?     @map("phone_e164")
+  phoneIsMobile  Boolean     @default(false) @map("phone_is_mobile")
+  website        String?
+  customDomain   String?     @map("custom_domain")
+  gmapsUrl       String      @map("gmaps_url")
+  district       String
+  city           String
+  fullAddress    String      @map("full_address")
+  latitude       Float
+  longitude      Float
+  scrapedAt      DateTime    @default(now()) @map("scraped_at")
+
+  batchLeads     BatchLead[]
+  leads          Lead[]
+
+  @@index([normalizedName])
+  @@index([district, city])
+  @@map("Businesses")
+}
+
+model SearchSession {
+  id        String        @id @default(cuid())
+  userId    String        @map("user_id")
+  location  String
+  createdAt DateTime      @default(now()) @map("created_at")
+
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  batches   SearchBatch[]
+
+  @@index([userId, createdAt])
+  @@map("SearchSessions")
+}
+
+model SearchBatch {
+  id           String        @id @default(cuid())
+  sessionId    String        @map("session_id")
+  userId       String        @map("user_id")
+  keyword      String
+  location     String
+  status       BatchStatus   @default(queued)
+  tasksTotal   Int           @default(0) @map("tasks_total")
+  tasksDone    Int           @default(0) @map("tasks_done")
+  totalFound   Int           @default(0) @map("total_found")
+  errorSummary String?       @map("error_summary")
+  createdAt    DateTime      @default(now()) @map("created_at")
+  finishedAt   DateTime?     @map("finished_at")
+
+  session      SearchSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scrapeTasks  ScrapeTask[]
+  batchLeads   BatchLead[]
+
+  @@index([userId, createdAt])
+  @@index([sessionId])
+  @@map("SearchBatches")
+}
+
+model ScrapeTask {
+  id           String           @id @default(cuid())
+  batchId      String           @map("batch_id")
+  queryText    String           @map("query_text")
+  districtHint String?          @map("district_hint")
+  cityHint     String?          @map("city_hint")
+  bbox         Json?
+  status       ScrapeTaskStatus @default(pending)
+  attempts     Int              @default(0)
+  resultsFound Int              @default(0) @map("results_found")
+  lastError    String?          @map("last_error")
+
+  batch        SearchBatch      @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  errors       ScrapeError[]
+
+  @@index([batchId, status])
+  @@map("ScrapeTasks")
+}
+
+model ScrapeError {
+  id           String     @id @default(cuid())
+  taskId       String     @map("task_id")
+  gmapsPlaceId String?    @map("gmaps_place_id")
+  message      String
+  createdAt    DateTime   @default(now()) @map("created_at")
+
+  task         ScrapeTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+  @@map("ScrapeErrors")
+}
+
+model BatchLead {
+  id            String        @id @default(cuid())
+  batchId       String        @map("batch_id")
+  businessId    String        @map("business_id")
+  leadId        String        @map("lead_id")
+  businessScale BusinessScale @default(UMKM_Tunggal) @map("business_scale")
+
+  batch         SearchBatch   @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  business      Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  lead          Lead          @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@unique([batchId, businessId])
+  @@index([batchId, businessScale])
+  @@map("BatchLeads")
+}
+
+model Lead {
+  id              String        @id @default(cuid())
+  userId          String        @map("user_id")
+  businessId      String        @map("business_id")
+  contactStatus   ContactStatus @default(Belum_Dihubungi) @map("contact_status")
+  reactionLabel   ReactionLabel @default(Belum_Dijawab) @map("reaction_label")
+  notes           String?
+  doNotContact    Boolean       @default(false) @map("do_not_contact")
+  followUpAt      DateTime?     @map("follow_up_at")
+  lastContactedAt DateTime?     @map("last_contacted_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
+
+  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  business        Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  batchLeads      BatchLead[]
+  events          LeadEvent[]
+
+  @@unique([userId, businessId])
+  @@index([userId, followUpAt])
+  @@map("Leads")
+}
+
+model LeadEvent {
+  id        String        @id @default(cuid())
+  leadId    String        @map("lead_id")
+  type      LeadEventType
+  oldValue  String?       @map("old_value")
+  newValue  String?       @map("new_value")
+  createdAt DateTime      @default(now()) @map("created_at")
+
+  lead      Lead          @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([leadId, createdAt])
+  @@map("LeadEvents")
+}
+
+model MessageTemplate {
+  id     String       @id @default(cuid())
+  userId String       @map("user_id")
+  kind   TemplateKind
+  body   String
+
+  user   User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, kind])
+  @@map("MessageTemplates")
+}
