@@ -87,6 +87,7 @@ export async function getFreshBusinessByPlaceId(
     where: { gmapsPlaceId }
   });
   if (!existing) return null;
+  if (existing.latitude === -6.2 && existing.longitude === 106.816666) return null;
   return isBusinessStale(existing.scrapedAt) ? null : existing;
 }
 
