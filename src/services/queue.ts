@@ -9,9 +9,17 @@ let bossInstance: PgBoss | null = null;
 export async function getQueue(): Promise<PgBoss> {
   if (bossInstance) return bossInstance;
 
+  const isSupabase = env.DATABASE_URL.includes('supabase.co');
+  const connectionString = isSupabase
+    ? env.DATABASE_URL.replace(/([?&])sslmode=[^&]+(&?)/, (_m, p1, p2) =>
+        p1 === '?' && p2 ? '?' : p2 ? p1 : ''
+      )
+    : env.DATABASE_URL;
+
   const boss = new PgBoss({
-    connectionString: env.DATABASE_URL,
-    retryLimit: 0
+    connectionString,
+    retryLimit: 0,
+    ...(isSupabase ? { ssl: { rejectUnauthorized: false } } : {})
   });
 
   boss.on('error', (error) => {
