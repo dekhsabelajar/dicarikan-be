@@ -164,6 +164,27 @@ export const openApiDocument = {
           '200': { description: 'Profil pengguna' },
           '401': { description: 'Belum login' }
         }
+      },
+      patch: {
+        tags: ['Auth'],
+        summary: 'Perbarui nama profil pengguna aktif',
+        security: [{ cookieAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['name'],
+                properties: { name: { type: 'string', minLength: 2, maxLength: 100 } }
+              }
+            }
+          }
+        },
+        responses: {
+          '200': { description: 'Profil diperbarui' },
+          '400': { description: 'Validasi gagal' }
+        }
       }
     },
     '/api/searches': {
@@ -187,6 +208,21 @@ export const openApiDocument = {
         summary: 'Daftar riwayat sesi dan batch pencarian milik pengguna',
         security: [{ cookieAuth: [] }],
         responses: { '200': { description: 'Daftar sesi pencarian' } }
+      },
+      delete: {
+        tags: ['Searches'],
+        summary: 'Hapus seluruh riwayat sesi dan batch pencarian milik pengguna',
+        security: [{ cookieAuth: [] }],
+        responses: { '200': { description: 'Seluruh riwayat dihapus' } }
+      }
+    },
+    '/api/searches/{sessionId}': {
+      delete: {
+        tags: ['Searches'],
+        summary: 'Hapus satu sesi pencarian beserta seluruh batch-nya',
+        security: [{ cookieAuth: [] }],
+        parameters: [{ name: 'sessionId', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: { '200': { description: 'Sesi dihapus' } }
       }
     },
     '/api/sessions/{sessionId}': {

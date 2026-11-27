@@ -8,7 +8,7 @@ import { GmapsScraper } from './gmapsScraper.js';
 
 const RETRY_DELAYS_MS = [3_000, 15_000, 60_000];
 const MAX_ATTEMPTS = 3;
-const GRID_SPLIT_THRESHOLD = 110;
+const GRID_SPLIT_THRESHOLD = 95;
 const MAX_GRID_DEPTH = 2;
 
 function sleep(ms: number): Promise<void> {

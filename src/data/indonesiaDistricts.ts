@@ -13,6 +13,11 @@ export const INDONESIA_DISTRICTS: Record<string, string[]> = {
     'Kotagede', 'Kraton', 'Mantrijeron', 'Mergangsan', 'Ngampilan',
     'Pakualaman', 'Tegalrejo', 'Umbulharjo', 'Wirobrajan'
   ],
+  jogja: [
+    'Danurejan', 'Gedongtengen', 'Gondokusuman', 'Gondomanan', 'Jetis',
+    'Kotagede', 'Kraton', 'Mantrijeron', 'Mergangsan', 'Ngampilan',
+    'Pakualaman', 'Tegalrejo', 'Umbulharjo', 'Wirobrajan'
+  ],
   bantul: [
     'Bambanglipuro', 'Banguntapan', 'Bantul', 'Dlingo', 'Imogiri',
     'Jetis', 'Kasihan', 'Kretek', 'Pajangan', 'Pandak', 'Piyungan',

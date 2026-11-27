@@ -11,20 +11,40 @@ import type { BoundingBox } from '../services/locationTiling.js';
 import { parseIndonesianAddress } from './addressParser.js';
 import { GMAPS_SELECTORS } from './selectors.js';
 
-const DETAIL_CONCURRENCY = 3;
+const DETAIL_CONCURRENCY = 4;
 
 function randomDelay(minMs = 150, maxMs = 350): Promise<void> {
   const ms = Math.floor(Math.random() * (maxMs - minMs + 1)) + minMs;
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * Extract coordinates from Google Maps URLs.
+ * Prioritizes exact pin coordinates (!3d<lat>!4d<lng>) over viewport center (@<lat>,<lng>).
+ */
 export function extractCoordsFromMapsUrl(url: string): { lat: number; lng: number } | null {
-  const match = url.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
-  if (!match) return null;
-  const lat = Number.parseFloat(match[1]);
-  const lng = Number.parseFloat(match[2]);
-  if (Number.isNaN(lat) || Number.isNaN(lng)) return null;
-  return { lat, lng };
+  const pinMatch = url.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
+  if (pinMatch) {
+    const lat = Number.parseFloat(pinMatch[1]);
+    const lng = Number.parseFloat(pinMatch[2]);
+    if (!Number.isNaN(lat) && !Number.isNaN(lng)) return { lat, lng };
+  }
+
+  const atMatch = url.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+  if (atMatch) {
+    const lat = Number.parseFloat(atMatch[1]);
+    const lng = Number.parseFloat(atMatch[2]);
+    if (!Number.isNaN(lat) && !Number.isNaN(lng)) return { lat, lng };
+  }
+
+  const llMatch = url.match(/[?&](?:ll|q)=(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/i);
+  if (llMatch) {
+    const lat = Number.parseFloat(llMatch[1]);
+    const lng = Number.parseFloat(llMatch[2]);
+    if (!Number.isNaN(lat) && !Number.isNaN(lng)) return { lat, lng };
+  }
+
+  return null;
 }
 
 export function extractPlaceIdFromMapsUrl(url: string): string | null {
@@ -71,7 +91,7 @@ export class GmapsScraper {
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
     });
 
-    // Block heavy assets (images, media, fonts) to speed up Google Maps scraping
+    // Block heavy media assets while keeping scripts/XHR intact for full Google Maps hydration
     await context.route('**/*', (route) => {
       const type = route.request().resourceType();
       if (type === 'image' || type === 'media' || type === 'font') {
@@ -97,30 +117,28 @@ export class GmapsScraper {
 
     try {
       const searchUrl = this.buildSearchUrl(params.queryText, params.bbox);
-      await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-      await randomDelay(500, 900);
+      await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 35_000 });
+      await randomDelay(800, 1200);
 
-      // Handle consent dialog if shown
       const consentBtn = page.locator(GMAPS_SELECTORS.consentAcceptButton).first();
-      if (await consentBtn.isVisible({ timeout: 1200 }).catch(() => false)) {
+      if (await consentBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
         await consentBtn.click();
-        await randomDelay(400, 700);
+        await randomDelay(500, 800);
       }
 
-      // Check for CAPTCHA / unusual traffic block
       const pageContent = await page.content();
       if (/unusual traffic|captcha|not a robot/i.test(pageContent)) {
         throw new Error('CAPTCHA_OR_BLOCKED: Google Maps meminta verifikasi');
       }
 
       const feedLocator = page.locator(GMAPS_SELECTORS.resultsFeed);
-      const feedVisible = await feedLocator.isVisible({ timeout: 8_000 }).catch(() => false);
+      const feedVisible = await feedLocator.isVisible({ timeout: 10_000 }).catch(() => false);
 
       if (!feedVisible) {
         const singleTitle = await page
           .locator(GMAPS_SELECTORS.detailTitle)
           .first()
-          .textContent({ timeout: 2000 })
+          .textContent({ timeout: 3000 })
           .catch(() => null);
 
         if (!singleTitle) {
@@ -154,23 +172,33 @@ export class GmapsScraper {
         return { savedCount: 0, rawListCount: 0, detectedBbox: null };
       }
 
-      // Fast scroll until end of list or 3 consecutive scrolls with no new items
+      // Thorough scroll until end-of-list marker appears or 5 consecutive stagnant checks
       let previousCount = 0;
       let stagnantScrolls = 0;
 
-      while (stagnantScrolls < 3) {
+      while (stagnantScrolls < 5) {
         const endReached = await page
           .locator(GMAPS_SELECTORS.endOfListBanner)
           .isVisible()
           .catch(() => false);
         if (endReached) break;
 
+        // Scroll last card into view + scroll feed to bottom to reliably trigger Google Maps pagination
         await feedLocator.evaluate((el) => {
           el.scrollTop = el.scrollHeight;
         });
-        await randomDelay(450, 750);
+        const cards = page.locator(GMAPS_SELECTORS.resultCardLink);
+        const countBefore = await cards.count();
+        if (countBefore > 0) {
+          await cards
+            .nth(countBefore - 1)
+            .scrollIntoViewIfNeeded()
+            .catch(() => undefined);
+        }
 
-        const currentCount = await page.locator(GMAPS_SELECTORS.resultCardLink).count();
+        await randomDelay(900, 1400);
+
+        const currentCount = await cards.count();
         if (currentCount === previousCount) {
           stagnantScrolls += 1;
         } else {
@@ -241,8 +269,13 @@ export class GmapsScraper {
             return;
           }
 
-          await detailPage.goto(placeUrl, { waitUntil: 'domcontentloaded', timeout: 20_000 });
-          await randomDelay(200, 400);
+          await detailPage.goto(placeUrl, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+          await detailPage
+            .locator(GMAPS_SELECTORS.detailTitle)
+            .first()
+            .waitFor({ state: 'visible', timeout: 6000 })
+            .catch(() => undefined);
+          await randomDelay(350, 600);
 
           const detail = await this.extractDetailFromPage(
             detailPage,
@@ -255,7 +288,7 @@ export class GmapsScraper {
               data: {
                 taskId: params.taskId,
                 gmapsPlaceId: placeId,
-                message: 'Gagal mengekstrak detail bisnis dari halaman Google Maps'
+                message: 'Gagal mengekstrak detail atau koordinat bisnis dari Google Maps'
               }
             });
             return;
@@ -295,7 +328,6 @@ export class GmapsScraper {
         }
       };
 
-      // Close feed page before opening parallel detail tabs to save memory
       await page.close();
 
       const workerPages = await Promise.all(
@@ -364,39 +396,58 @@ export class GmapsScraper {
 
     if (!name) return null;
 
-    const [categoryRaw, ratingRaw, reviewsAriaRaw, addressRaw, phoneAttrRaw, websiteRaw] =
-      await Promise.all([
-        page
-          .locator(GMAPS_SELECTORS.detailCategory)
-          .first()
-          .textContent({ timeout: 1500 })
-          .catch(() => null),
-        page
-          .locator(GMAPS_SELECTORS.detailRating)
-          .first()
-          .textContent({ timeout: 1500 })
-          .catch(() => null),
-        page
-          .locator(GMAPS_SELECTORS.detailReviews)
-          .first()
-          .getAttribute('aria-label', { timeout: 1500 })
-          .catch(() => null),
-        page
-          .locator(GMAPS_SELECTORS.detailAddressButton)
-          .first()
-          .textContent({ timeout: 1500 })
-          .catch(() => null),
-        page
-          .locator(GMAPS_SELECTORS.detailPhoneButton)
-          .first()
-          .getAttribute('data-item-id', { timeout: 1200 })
-          .catch(() => null),
-        page
-          .locator(GMAPS_SELECTORS.detailWebsiteLink)
-          .first()
-          .getAttribute('href', { timeout: 1200 })
-          .catch(() => null)
-      ]);
+    // Wait briefly for address element to hydrate if not yet present
+    await page
+      .locator(GMAPS_SELECTORS.detailAddressButton)
+      .first()
+      .waitFor({ state: 'attached', timeout: 2000 })
+      .catch(() => undefined);
+
+    const [
+      categoryRaw,
+      ratingRaw,
+      reviewsAriaRaw,
+      addressRaw,
+      phoneAttrRaw,
+      websiteRaw,
+      ogImageContent
+    ] = await Promise.all([
+      page
+        .locator(GMAPS_SELECTORS.detailCategory)
+        .first()
+        .textContent({ timeout: 1500 })
+        .catch(() => null),
+      page
+        .locator(GMAPS_SELECTORS.detailRating)
+        .first()
+        .textContent({ timeout: 1500 })
+        .catch(() => null),
+      page
+        .locator(GMAPS_SELECTORS.detailReviews)
+        .first()
+        .getAttribute('aria-label', { timeout: 1500 })
+        .catch(() => null),
+      page
+        .locator(GMAPS_SELECTORS.detailAddressButton)
+        .first()
+        .textContent({ timeout: 1500 })
+        .catch(() => null),
+      page
+        .locator(GMAPS_SELECTORS.detailPhoneButton)
+        .first()
+        .getAttribute('data-item-id', { timeout: 1200 })
+        .catch(() => null),
+      page
+        .locator(GMAPS_SELECTORS.detailWebsiteLink)
+        .first()
+        .getAttribute('href', { timeout: 1200 })
+        .catch(() => null),
+      page
+        .locator('meta[property="og:image"]')
+        .first()
+        .getAttribute('content', { timeout: 1000 })
+        .catch(() => null)
+    ]);
 
     const category = categoryRaw?.trim() || 'Umum';
     const rating = Number.parseFloat((ratingRaw?.trim() || '0').replace(',', '.')) || 0;
@@ -411,8 +462,13 @@ export class GmapsScraper {
 
     const currentUrl = page.url();
     const coords =
+      extractCoordsFromMapsUrl(placeUrl) ??
       extractCoordsFromMapsUrl(currentUrl) ??
-      extractCoordsFromMapsUrl(placeUrl) ?? { lat: -6.2, lng: 106.816666 };
+      (ogImageContent ? extractCoordsFromMapsUrl(ogImageContent) : null);
+
+    if (!coords) {
+      return null;
+    }
 
     const gmapsPlaceId =
       extractPlaceIdFromMapsUrl(currentUrl) ?? extractPlaceIdFromMapsUrl(placeUrl);

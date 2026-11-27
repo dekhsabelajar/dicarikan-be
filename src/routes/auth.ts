@@ -119,3 +119,29 @@ authRouter.get('/me', requireAuth, async (req, res, next) => {
     next(err);
   }
 });
+
+const updateProfileSchema = z.object({
+  name: z.string().trim().min(2, 'Nama minimal 2 karakter').max(100, 'Nama maksimal 100 karakter')
+});
+
+authRouter.patch('/me', requireAuth, async (req, res, next) => {
+  try {
+    const body = updateProfileSchema.parse(req.body);
+    const user = await prisma.user.update({
+      where: { id: req.user!.userId },
+      data: { name: body.name },
+      select: { id: true, name: true, email: true, createdAt: true }
+    });
+
+    const token = signAuthToken({
+      userId: user.id,
+      email: user.email,
+      name: user.name
+    });
+    res.cookie(AUTH_COOKIE_NAME, token, getAuthCookieOptions());
+
+    sendSuccess(res, { user });
+  } catch (err) {
+    next(err);
+  }
+});

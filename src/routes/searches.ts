@@ -133,6 +133,31 @@ searchesRouter.get('/searches', async (req, res, next) => {
   }
 });
 
+searchesRouter.delete('/searches', async (req, res, next) => {
+  try {
+    const userId = req.user!.userId;
+    const deleted = await prisma.searchSession.deleteMany({
+      where: { userId }
+    });
+    sendSuccess(res, { deleted_count: deleted.count });
+  } catch (err) {
+    next(err);
+  }
+});
+
+searchesRouter.delete('/searches/:sessionId', async (req, res, next) => {
+  try {
+    const userId = req.user!.userId;
+    const session = await assertSessionOwner(req.params.sessionId, userId);
+    await prisma.searchSession.delete({
+      where: { id: session.id }
+    });
+    sendSuccess(res, { deleted: true, id: session.id });
+  } catch (err) {
+    next(err);
+  }
+});
+
 searchesRouter.get('/sessions/:sessionId', async (req, res, next) => {
   try {
     const userId = req.user!.userId;
