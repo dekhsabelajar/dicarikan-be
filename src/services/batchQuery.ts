@@ -22,7 +22,7 @@ export const batchFilterSchema = z.object({
     .default('reviews_count'),
   sort_dir: z.enum(['asc', 'desc']).optional().default('desc'),
   page: z.coerce.number().int().min(1).optional().default(1),
-  limit: z.coerce.number().int().min(1).max(200).optional().default(50)
+  limit: z.coerce.number().int().min(1).max(200).optional().default(10)
 });
 
 export type BatchFilterInput = z.infer<typeof batchFilterSchema>;

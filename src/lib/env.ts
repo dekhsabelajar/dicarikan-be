@@ -26,7 +26,7 @@ const envSchema = z.object({
   SUPABASE_JWKS_URL: z.string().optional().default(''),
   FRONTEND_URL: z.string().default('http://localhost:5173'),
   STALE_AFTER_DAYS: z.coerce.number().int().positive().default(30),
-  SCRAPER_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(2),
+  SCRAPER_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(4),
   SCRAPER_PROXY_URL: z.string().optional().default(''),
   SCRAPER_HEADLESS: z
     .string()

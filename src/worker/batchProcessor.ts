@@ -1,11 +1,12 @@
 import { BatchStatus, ScrapeTaskStatus } from '@prisma/client';
-import { prisma } from '../lib/prisma.js';
+import { env } from '../lib/env.js';
 import { logger } from '../lib/logger.js';
+import { prisma } from '../lib/prisma.js';
 import { classifyBusinessScales } from '../services/businessScale.js';
 import { subdivideBoundingBox, type BoundingBox } from '../services/locationTiling.js';
 import { GmapsScraper } from './gmapsScraper.js';
 
-const RETRY_DELAYS_MS = [5_000, 30_000, 120_000];
+const RETRY_DELAYS_MS = [3_000, 15_000, 60_000];
 const MAX_ATTEMPTS = 3;
 const GRID_SPLIT_THRESHOLD = 110;
 const MAX_GRID_DEPTH = 2;
@@ -70,6 +71,36 @@ async function syncBatchProgress(batchId: string): Promise<void> {
   });
 }
 
+async function claimNextTask(batchId: string) {
+  return prisma.$transaction(async (tx) => {
+    const candidate = await tx.scrapeTask.findFirst({
+      where: {
+        batchId,
+        status: { in: [ScrapeTaskStatus.pending, ScrapeTaskStatus.failed] },
+        attempts: { lt: MAX_ATTEMPTS }
+      },
+      orderBy: { id: 'asc' }
+    });
+
+    if (!candidate) return null;
+
+    const attemptNumber = candidate.attempts + 1;
+    const claimed = await tx.scrapeTask.updateMany({
+      where: {
+        id: candidate.id,
+        status: { in: [ScrapeTaskStatus.pending, ScrapeTaskStatus.failed] }
+      },
+      data: {
+        status: ScrapeTaskStatus.running,
+        attempts: attemptNumber
+      }
+    });
+
+    if (claimed.count === 0) return null;
+    return { ...candidate, attempts: attemptNumber };
+  });
+}
+
 export async function processBatch(batchId: string, scraper: GmapsScraper): Promise<void> {
   const batch = await prisma.searchBatch.findUnique({ where: { id: batchId } });
   if (!batch) {
@@ -87,110 +118,104 @@ export async function processBatch(batchId: string, scraper: GmapsScraper): Prom
     data: { status: BatchStatus.running, finishedAt: null }
   });
 
-  logger.info('Batch processing started', { batchId, keyword: batch.keyword, location: batch.location });
+  logger.info('Batch processing started', {
+    batchId,
+    keyword: batch.keyword,
+    location: batch.location,
+    taskConcurrency: env.SCRAPER_CONCURRENCY
+  });
 
-  while (true) {
-    const latestBatch = await prisma.searchBatch.findUnique({
-      where: { id: batchId },
-      select: { status: true }
-    });
-    if (latestBatch?.status === BatchStatus.cancelled) {
-      logger.info('Batch cancelled during execution', { batchId });
-      await recomputeBatchBusinessScales(batchId);
-      await syncBatchProgress(batchId);
-      return;
-    }
-
-    const nextTask = await prisma.scrapeTask.findFirst({
-      where: {
-        batchId,
-        status: { in: [ScrapeTaskStatus.pending, ScrapeTaskStatus.failed] },
-        attempts: { lt: MAX_ATTEMPTS }
-      },
-      orderBy: { id: 'asc' }
-    });
-
-    if (!nextTask) {
-      break;
-    }
-
-    const attemptNumber = nextTask.attempts + 1;
-    await prisma.scrapeTask.update({
-      where: { id: nextTask.id },
-      data: { status: ScrapeTaskStatus.running, attempts: attemptNumber }
-    });
-
-    try {
-      const bbox = nextTask.bbox as BoundingBox | null;
-      const result = await scraper.scrapeTask({
-        batchId,
-        userId: batch.userId,
-        taskId: nextTask.id,
-        queryText: nextTask.queryText,
-        districtHint: nextTask.districtHint,
-        cityHint: nextTask.cityHint,
-        bbox
+  const runTaskWorker = async () => {
+    while (true) {
+      const latestBatch = await prisma.searchBatch.findUnique({
+        where: { id: batchId },
+        select: { status: true }
       });
+      if (latestBatch?.status === BatchStatus.cancelled) {
+        return;
+      }
 
-      await prisma.scrapeTask.update({
-        where: { id: nextTask.id },
-        data: {
-          status: ScrapeTaskStatus.done,
-          resultsFound: result.rawListCount,
-          lastError: null
-        }
-      });
+      const nextTask = await claimNextTask(batchId);
+      if (!nextTask) {
+        return;
+      }
 
-      // Dynamic grid tiling if Google Maps ~120 result cap was reached (PRD 3.2)
-      const currentDepth = bbox?.depth ?? 0;
-      if (
-        result.rawListCount >= GRID_SPLIT_THRESHOLD &&
-        result.detectedBbox &&
-        currentDepth < MAX_GRID_DEPTH
-      ) {
-        const subBoxes = subdivideBoundingBox(result.detectedBbox);
-        await prisma.scrapeTask.createMany({
-          data: subBoxes.map((sub) => ({
-            batchId,
-            queryText: nextTask.queryText,
-            districtHint: nextTask.districtHint,
-            cityHint: nextTask.cityHint,
-            bbox: sub as unknown as object,
-            status: ScrapeTaskStatus.pending
-          }))
+      try {
+        const bbox = nextTask.bbox as BoundingBox | null;
+        const result = await scraper.scrapeTask({
+          batchId,
+          userId: batch.userId,
+          taskId: nextTask.id,
+          queryText: nextTask.queryText,
+          districtHint: nextTask.districtHint,
+          cityHint: nextTask.cityHint,
+          bbox
         });
-        logger.info('Subdivided task into 4 grid cells', {
+
+        await prisma.scrapeTask.update({
+          where: { id: nextTask.id },
+          data: {
+            status: ScrapeTaskStatus.done,
+            resultsFound: result.rawListCount,
+            lastError: null
+          }
+        });
+
+        const currentDepth = bbox?.depth ?? 0;
+        if (
+          result.rawListCount >= GRID_SPLIT_THRESHOLD &&
+          result.detectedBbox &&
+          currentDepth < MAX_GRID_DEPTH
+        ) {
+          const subBoxes = subdivideBoundingBox(result.detectedBbox);
+          await prisma.scrapeTask.createMany({
+            data: subBoxes.map((sub) => ({
+              batchId,
+              queryText: nextTask.queryText,
+              districtHint: nextTask.districtHint,
+              cityHint: nextTask.cityHint,
+              bbox: sub as unknown as object,
+              status: ScrapeTaskStatus.pending
+            }))
+          });
+          logger.info('Subdivided task into 4 grid cells', {
+            batchId,
+            taskId: nextTask.id,
+            rawListCount: result.rawListCount,
+            depth: currentDepth + 1
+          });
+        }
+      } catch (err) {
+        const errorMsg = err instanceof Error ? err.message : String(err);
+        logger.warn('ScrapeTask attempt failed', {
           batchId,
           taskId: nextTask.id,
-          rawListCount: result.rawListCount,
-          depth: currentDepth + 1
+          attemptNumber: nextTask.attempts,
+          error: errorMsg
         });
-      }
-    } catch (err) {
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      logger.warn('ScrapeTask attempt failed', {
-        batchId,
-        taskId: nextTask.id,
-        attemptNumber,
-        error: errorMsg
-      });
 
-      await prisma.scrapeTask.update({
-        where: { id: nextTask.id },
-        data: {
-          status: ScrapeTaskStatus.failed,
-          lastError: errorMsg
+        await prisma.scrapeTask.update({
+          where: { id: nextTask.id },
+          data: {
+            status: ScrapeTaskStatus.failed,
+            lastError: errorMsg
+          }
+        });
+
+        if (nextTask.attempts < MAX_ATTEMPTS) {
+          const backoff = RETRY_DELAYS_MS[nextTask.attempts - 1] ?? 15_000;
+          await sleep(backoff);
         }
-      });
-
-      if (attemptNumber < MAX_ATTEMPTS) {
-        const backoff = RETRY_DELAYS_MS[attemptNumber - 1] ?? 30_000;
-        await sleep(backoff);
       }
-    }
 
-    await syncBatchProgress(batchId);
-  }
+      await recomputeBatchBusinessScales(batchId);
+      await syncBatchProgress(batchId);
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: env.SCRAPER_CONCURRENCY }, () => runTaskWorker())
+  );
 
   await recomputeBatchBusinessScales(batchId);
 

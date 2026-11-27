@@ -302,6 +302,13 @@ batchesRouter.get('/batches/:batchId/analytics', async (req, res, next) => {
     const total = rows.length;
     const withPhone = rows.filter((r) => Boolean(r.business.phoneE164)).length;
     const withWebsite = rows.filter((r) => hasCustomWebsite(r.business.website)).length;
+    const totalReviewsMarket = rows.reduce((sum, r) => sum + (r.business.reviewsCount || 0), 0);
+    const avgMarketRating =
+      total > 0
+        ? Number(
+            (rows.reduce((sum, r) => sum + (r.business.rating || 0), 0) / total).toFixed(2)
+          )
+        : 0;
 
     const whitespace = calculateWhitespaceIndex(
       rows.map((r) => ({
@@ -317,7 +324,7 @@ batchesRouter.get('/batches/:batchId/analytics', async (req, res, next) => {
     const chainEntities = rows
       .filter((r) => r.businessScale === 'Jaringan_Multi_Cabang')
       .sort((a, b) => b.business.reviewsCount - a.business.reviewsCount)
-      .slice(0, 20)
+      .slice(0, 100)
       .map((r) => ({
         lead_id: r.lead.id,
         name: r.business.name,
@@ -333,7 +340,7 @@ batchesRouter.get('/batches/:batchId/analytics', async (req, res, next) => {
           r.businessScale === 'UMKM_Tunggal' && !hasCustomWebsite(r.business.website)
       )
       .sort((a, b) => b.business.reviewsCount - a.business.reviewsCount)
-      .slice(0, 20)
+      .slice(0, 100)
       .map((r) => ({
         lead_id: r.lead.id,
         name: r.business.name,
@@ -341,6 +348,96 @@ batchesRouter.get('/batches/:batchId/analytics', async (req, res, next) => {
         district: r.business.district,
         rating: r.business.rating,
         reviews_count: r.business.reviewsCount
+      }));
+
+    // Market Intelligence: District penetration (Website vs Tanpa Website)
+    const districtAgg = new Map<
+      string,
+      { total: number; withWebsite: number; withoutWebsite: number; totalReviews: number; ratingSum: number }
+    >();
+    const categoryAgg = new Map<
+      string,
+      { count: number; withoutWebsite: number; ratingSum: number; reviewsSum: number }
+    >();
+    const ratingBuckets = {
+      below_3_5: 0,
+      from_3_5_to_4_0: 0,
+      from_4_0_to_4_5: 0,
+      above_4_5: 0
+    };
+
+    for (const r of rows) {
+      const distName = r.business.district || 'Tidak Diketahui';
+      const hasWeb = hasCustomWebsite(r.business.website);
+      const dEntry = districtAgg.get(distName) ?? {
+        total: 0,
+        withWebsite: 0,
+        withoutWebsite: 0,
+        totalReviews: 0,
+        ratingSum: 0
+      };
+      dEntry.total += 1;
+      if (hasWeb) dEntry.withWebsite += 1;
+      else dEntry.withoutWebsite += 1;
+      dEntry.totalReviews += r.business.reviewsCount || 0;
+      dEntry.ratingSum += r.business.rating || 0;
+      districtAgg.set(distName, dEntry);
+
+      const catName = r.business.category || 'Umum';
+      const cEntry = categoryAgg.get(catName) ?? {
+        count: 0,
+        withoutWebsite: 0,
+        ratingSum: 0,
+        reviewsSum: 0
+      };
+      cEntry.count += 1;
+      if (!hasWeb) cEntry.withoutWebsite += 1;
+      cEntry.ratingSum += r.business.rating || 0;
+      cEntry.reviewsSum += r.business.reviewsCount || 0;
+      categoryAgg.set(catName, cEntry);
+
+      const rat = r.business.rating || 0;
+      if (rat < 3.5) ratingBuckets.below_3_5 += 1;
+      else if (rat < 4.0) ratingBuckets.from_3_5_to_4_0 += 1;
+      else if (rat < 4.5) ratingBuckets.from_4_0_to_4_5 += 1;
+      else ratingBuckets.above_4_5 += 1;
+    }
+
+    const penetrationByDistrict = Array.from(districtAgg.entries())
+      .map(([district, stats]) => ({
+        district,
+        total_businesses: stats.total,
+        with_website: stats.withWebsite,
+        without_website: stats.withoutWebsite,
+        digital_penetration_pct: Number(((stats.withWebsite / stats.total) * 100).toFixed(1)),
+        total_reviews: stats.totalReviews,
+        avg_rating: Number((stats.ratingSum / stats.total).toFixed(2))
+      }))
+      .sort((a, b) => b.total_businesses - a.total_businesses);
+
+    const categoryBreakdown = Array.from(categoryAgg.entries())
+      .map(([category, stats]) => ({
+        category,
+        count: stats.count,
+        without_website: stats.withoutWebsite,
+        avg_rating: Number((stats.ratingSum / stats.count).toFixed(2)),
+        avg_reviews: Math.round(stats.reviewsSum / stats.count)
+      }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 12);
+
+    const topCompetitors = [...rows]
+      .sort((a, b) => b.business.reviewsCount - a.business.reviewsCount)
+      .slice(0, 50)
+      .map((r) => ({
+        lead_id: r.lead.id,
+        name: r.business.name,
+        category: r.business.category,
+        district: r.business.district,
+        rating: r.business.rating,
+        reviews_count: r.business.reviewsCount,
+        has_custom_website: hasCustomWebsite(r.business.website),
+        business_scale: formatBusinessScale(r.businessScale)
       }));
 
     sendSuccess(res, {
@@ -359,6 +456,21 @@ batchesRouter.get('/batches/:batchId/analytics', async (req, res, next) => {
         },
         chains: chainEntities,
         top_umkm_without_website: topUmkmWithoutWebsite
+      },
+      market_intelligence: {
+        total_reviews_market: totalReviewsMarket,
+        avg_market_rating: avgMarketRating,
+        digital_gap_pct:
+          total > 0 ? Number((((total - withWebsite) / total) * 100).toFixed(1)) : 0,
+        penetration_by_district: penetrationByDistrict,
+        category_breakdown: categoryBreakdown,
+        rating_distribution: [
+          { range: '< 3.5', count: ratingBuckets.below_3_5 },
+          { range: '3.5 - 4.0', count: ratingBuckets.from_3_5_to_4_0 },
+          { range: '4.0 - 4.5', count: ratingBuckets.from_4_0_to_4_5 },
+          { range: '4.5 - 5.0', count: ratingBuckets.above_4_5 }
+        ],
+        top_competitors: topCompetitors
       }
     });
   } catch (err) {
