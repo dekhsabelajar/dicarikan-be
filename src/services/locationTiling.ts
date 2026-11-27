@@ -45,12 +45,20 @@ export function planScrapeTasks(keyword: string, location: string): PlannedScrap
 
   if (matchedCityKey) {
     const districts = INDONESIA_DISTRICTS[matchedCityKey];
-    return districts.map((district) => ({
-      queryText: `${cleanKeyword} di ${district}, ${cleanLocation}`,
-      districtHint: district,
-      cityHint: cleanLocation,
-      bbox: null
-    }));
+    return [
+      {
+        queryText: `${cleanKeyword} di ${cleanLocation}`,
+        districtHint: null,
+        cityHint: cleanLocation,
+        bbox: null
+      },
+      ...districts.map((district) => ({
+        queryText: `${cleanKeyword} di ${district}, ${cleanLocation}`,
+        districtHint: district,
+        cityHint: cleanLocation,
+        bbox: null
+      }))
+    ];
   }
 
   // If user typed "Depok, Sleman", extract districtHint="Depok", cityHint="Sleman"
@@ -60,7 +68,7 @@ export function planScrapeTasks(keyword: string, location: string): PlannedScrap
 
   return [
     {
-      queryText: `${cleanKeyword} di ${cleanLocation}`,
+      queryText: `${cleanKeyword} ${cleanLocation}`,
       districtHint,
       cityHint,
       bbox: null

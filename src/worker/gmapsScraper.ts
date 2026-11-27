@@ -11,11 +11,46 @@ import type { BoundingBox } from '../services/locationTiling.js';
 import { parseIndonesianAddress } from './addressParser.js';
 import { GMAPS_SELECTORS } from './selectors.js';
 
-const DETAIL_CONCURRENCY = 4;
+const DETAIL_CONCURRENCY = 8;
 
 function randomDelay(minMs = 150, maxMs = 350): Promise<void> {
   const ms = Math.floor(Math.random() * (maxMs - minMs + 1)) + minMs;
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function resolveFallbackCoords(
+  districtHint: string | null,
+  cityHint: string | null,
+  bbox: BoundingBox | null
+): { lat: number; lng: number } {
+  if (bbox) {
+    return {
+      lat: (bbox.minLat + bbox.maxLat) / 2,
+      lng: (bbox.minLng + bbox.maxLng) / 2
+    };
+  }
+  const text = `${districtHint || ''} ${cityHint || ''}`.toLowerCase();
+  if (
+    text.includes('jogja') ||
+    text.includes('yogyakarta') ||
+    text.includes('sleman') ||
+    text.includes('bantul')
+  ) {
+    return { lat: -7.7956, lng: 110.3695 };
+  }
+  if (text.includes('bandung')) {
+    return { lat: -6.9175, lng: 107.6191 };
+  }
+  if (text.includes('surabaya')) {
+    return { lat: -7.2575, lng: 112.7521 };
+  }
+  if (text.includes('semarang')) {
+    return { lat: -6.9667, lng: 110.4167 };
+  }
+  if (text.includes('bali') || text.includes('denpasar')) {
+    return { lat: -8.6705, lng: 115.2126 };
+  }
+  return { lat: -6.2088, lng: 106.8456 };
 }
 
 /**
@@ -103,6 +138,26 @@ export class GmapsScraper {
     return context;
   }
 
+  private async openLightweightPage(context: BrowserContext): Promise<Page> {
+    const page = await context.newPage();
+    await page.route('**/*', (route) => {
+      const type = route.request().resourceType();
+      const url = route.request().url();
+      if (
+        type === 'image' ||
+        type === 'media' ||
+        type === 'font' ||
+        type === 'stylesheet' ||
+        url.includes('khms') ||
+        url.includes('/vt/')
+      ) {
+        return route.abort();
+      }
+      return route.continue();
+    });
+    return page;
+  }
+
   async scrapeTask(params: {
     batchId: string;
     userId: string;
@@ -119,6 +174,11 @@ export class GmapsScraper {
 
     try {
       const searchUrl = this.buildSearchUrl(params.queryText, params.bbox);
+      logger.info('Navigating to Google Maps search', {
+        batchId: params.batchId,
+        taskId: params.taskId,
+        searchUrl
+      });
       await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 35_000 });
       await randomDelay(800, 1200);
 
@@ -134,7 +194,7 @@ export class GmapsScraper {
       }
 
       const feedLocator = page.locator(GMAPS_SELECTORS.resultsFeed);
-      const feedVisible = await feedLocator.isVisible({ timeout: 10_000 }).catch(() => false);
+      const feedVisible = await feedLocator.isVisible({ timeout: 8_000 }).catch(() => false);
 
       if (!feedVisible) {
         const singleTitle = await page
@@ -174,296 +234,377 @@ export class GmapsScraper {
         return { savedCount: 0, rawListCount: 0, detectedBbox: null };
       }
 
-      // Thorough scroll until end-of-list marker appears or 5 consecutive stagnant checks
-      let previousCount = 0;
-      let stagnantScrolls = 0;
+      // Fast in-page JavaScript scroll (matching google-maps-scraper)
+      const maxScrolls = 120;
+      logger.info('Feed detected, running in-page JS scroll', {
+        batchId: params.batchId,
+        taskId: params.taskId,
+        query: params.queryText,
+        maxScrolls
+      });
 
-      while (stagnantScrolls < 5) {
-        const endReached = await page
-          .locator(GMAPS_SELECTORS.endOfListBanner)
-          .isVisible()
-          .catch(() => false);
-        if (endReached) break;
+      await page.evaluate(
+        async ({ maxScrolls }) => {
+          const wrapper = document.querySelector('div[role="feed"]') as HTMLElement | null;
+          if (!wrapper) return;
 
-        // Scroll last card into view + scroll feed to bottom to reliably trigger Google Maps pagination
-        await feedLocator.evaluate((el) => {
-          el.scrollTop = el.scrollHeight;
-        });
-        const cards = page.locator(GMAPS_SELECTORS.resultCardLink);
-        const countBefore = await cards.count();
-        if (countBefore > 0) {
-          await cards
-            .nth(countBefore - 1)
-            .scrollIntoViewIfNeeded()
-            .catch(() => undefined);
+          const endTexts = [
+            'Anda telah mencapai akhir daftar',
+            "You've reached the end of the list",
+            'Tidak ada hasil lain',
+            "You've reached the end of the results",
+            'No more results'
+          ];
+
+          await new Promise<void>((resolve) => {
+            let totalHeight = 0;
+            const distance = 1500;
+            const scrollDelay = 1000;
+            let scrolls = 0;
+            let stalledChecks = 0;
+
+            const timer = setInterval(async () => {
+              scrolls++;
+              if (scrolls >= maxScrolls) {
+                clearInterval(timer);
+                resolve();
+                return;
+              }
+
+              const text = wrapper.innerText || wrapper.textContent || '';
+              if (endTexts.some((t) => text.includes(t))) {
+                clearInterval(timer);
+                resolve();
+                return;
+              }
+
+              const scrollHeightBefore = wrapper.scrollHeight;
+              wrapper.scrollBy(0, distance);
+              totalHeight += distance;
+
+              if (totalHeight >= scrollHeightBefore) {
+                totalHeight = 0;
+                await new Promise((r) => setTimeout(r, scrollDelay));
+                const scrollHeightAfter = wrapper.scrollHeight;
+                if (scrollHeightAfter <= scrollHeightBefore) {
+                  stalledChecks++;
+                  if (stalledChecks >= 3) {
+                    clearInterval(timer);
+                    resolve();
+                  }
+                } else {
+                  stalledChecks = 0;
+                }
+              }
+            }, 350);
+          });
+        },
+        { maxScrolls }
+      );
+      await randomDelay(600, 900);
+
+      // Fast card extraction directly from DOM in-page (matching google-maps-scraper card parser)
+      const rawFeedItems = await page.evaluate(() => {
+        const placeLinks = Array.from(document.querySelectorAll('a[href*="/maps/place/"]'));
+        const items: Array<{
+          href: string;
+          name: string;
+          rating: number;
+          reviewsCount: number;
+          category: string;
+          address: string;
+          phoneRaw: string | null;
+          websiteRaw: string | null;
+        }> = [];
+        const seenUrls = new Set<string>();
+        const phonePattern = /(?:\+62|62|0|\(0)\s*[\d\s\-().]{6,}/;
+
+        for (const a of placeLinks) {
+          const href = (a as HTMLAnchorElement).href;
+          if (!href || seenUrls.has(href)) continue;
+
+          const card =
+            a.closest('div[role="article"]') ||
+            a.parentElement?.parentElement?.parentElement ||
+            a.parentElement;
+          if (!card) continue;
+
+          let name = '';
+          const headline = card.querySelector('div.fontHeadlineSmall, .qBF1Pd');
+          if (headline && headline.textContent?.trim()) {
+            name = headline.textContent.trim();
+          }
+          if (!name) {
+            name = a.getAttribute('aria-label')?.trim() || '';
+          }
+          if (!name || name === 'Hasil' || name === 'Results') continue;
+
+          seenUrls.add(href);
+
+          let rating = 0;
+          let reviewsCount = 0;
+
+          const ratingEl = card.querySelector(
+            'span.fontBodyMedium > span, span[role="img"][aria-label]'
+          );
+          const ratingAria = ratingEl?.getAttribute('aria-label') || '';
+          const mRat = ratingAria.match(/(\d+(?:[.,]\d+)?)/);
+          if (mRat) {
+            rating = parseFloat(mRat[1].replace(',', '.')) || 0;
+          }
+          if (rating === 0) {
+            const mwSpan = card.querySelector('span.MW4etd');
+            if (mwSpan?.textContent) {
+              rating = parseFloat(mwSpan.textContent.trim().replace(',', '.')) || 0;
+            }
+          }
+
+          const mRev =
+            ratingAria.match(/(?:bintang|stars?)\s*([\d.,]+)/i) ||
+            ratingAria.match(/([\d.,]+)\s*(?:ulasan|reviews?)/i);
+          if (mRev) {
+            const digits = mRev[1].replace(/[.,\s]/g, '');
+            reviewsCount = parseInt(digits, 10) || 0;
+          }
+          if (reviewsCount === 0) {
+            const uySpan = card.querySelector('span.UY7F9');
+            if (uySpan?.textContent) {
+              const digits = uySpan.textContent.replace(/\D/g, '');
+              reviewsCount = parseInt(digits, 10) || 0;
+            }
+          }
+
+          let category = '';
+          let address = '';
+          let phoneRaw = '';
+
+          const bodyDivs = Array.from(card.querySelectorAll('div.fontBodyMedium, .W4Efsd'));
+          for (const bDiv of bodyDivs) {
+            const text = bDiv.textContent?.trim() || '';
+            if (!text) continue;
+            const parts = text
+              .split('·')
+              .map((s) => s.trim())
+              .filter(Boolean);
+            for (const p of parts) {
+              if (
+                !category &&
+                !phonePattern.test(p) &&
+                !p.startsWith('Rp') &&
+                !p.startsWith('$')
+              ) {
+                category = p;
+              } else if (phonePattern.test(p) && p.replace(/\D/g, '').length >= 7) {
+                if (!phoneRaw) phoneRaw = p;
+              } else if (!address && !p.startsWith('Rp') && !p.startsWith('$') && p !== category) {
+                address = p;
+              }
+            }
+          }
+
+          const webEl = card.querySelector(
+            'a[data-value="Website"], a[aria-label*="Situs"], a[aria-label*="Website"]'
+          ) as HTMLAnchorElement | null;
+          const websiteRaw = webEl?.href?.trim() || '';
+
+          items.push({
+            href,
+            name,
+            rating,
+            reviewsCount,
+            category: category || 'Umum',
+            address,
+            phoneRaw: phoneRaw || null,
+            websiteRaw: websiteRaw || null
+          });
         }
 
-        await randomDelay(900, 1400);
+        return items;
+      });
 
-        const currentCount = await cards.count();
-        if (currentCount === previousCount) {
-          stagnantScrolls += 1;
-        } else {
-          previousCount = currentCount;
-          stagnantScrolls = 0;
+      await page.close().catch(() => undefined);
+
+      // Stage 2 Detail Enrichment Pool (matching google-maps-scraper)
+      if (includeDetails) {
+        const itemsToEnrich = rawFeedItems.filter((it) => !it.phoneRaw || !it.websiteRaw);
+        if (itemsToEnrich.length > 0) {
+          logger.info('Enriching details for items missing phone/website', {
+            batchId: params.batchId,
+            taskId: params.taskId,
+            toEnrich: itemsToEnrich.length,
+            concurrency: DETAIL_CONCURRENCY
+          });
+
+          let enrichIdx = 0;
+          let enrichCancelled = false;
+
+          const workerTabs = await Promise.all(
+            Array.from(
+              { length: Math.min(DETAIL_CONCURRENCY, itemsToEnrich.length) },
+              () => this.openLightweightPage(context)
+            )
+          );
+
+          await Promise.all(
+            workerTabs.map(async (tab) => {
+              let processedInTab = 0;
+              try {
+                while (true) {
+                  const idx = enrichIdx++;
+                  if (idx >= itemsToEnrich.length || enrichCancelled) break;
+
+                  if (idx % 10 === 0) {
+                    const batchState = await prisma.searchBatch.findUnique({
+                      where: { id: params.batchId },
+                      select: { status: true }
+                    });
+                    if (batchState?.status === 'cancelled') {
+                      enrichCancelled = true;
+                      break;
+                    }
+                  }
+
+                  const targetItem = itemsToEnrich[idx];
+                  try {
+                    processedInTab++;
+                    if (processedInTab > 0 && processedInTab % 25 === 0) {
+                      await tab.close().catch(() => undefined);
+                      tab = await this.openLightweightPage(context);
+                    }
+
+                    await tab.goto(targetItem.href, {
+                      waitUntil: 'domcontentloaded',
+                      timeout: 12_000
+                    });
+                    await tab
+                      .locator(
+                        'button[data-item-id^="phone:"], button[data-item-id^="phone:tel:"], a[data-item-id="authority"], button[data-item-id="address"]'
+                      )
+                      .first()
+                      .waitFor({ state: 'attached', timeout: 2200 })
+                      .catch(() => undefined);
+
+                    const [phoneBtn, webLink, addrBtn, catBtn] = await Promise.all([
+                      tab
+                        .locator(
+                          'button[data-item-id^="phone:"], button[data-item-id^="phone:tel:"], button[aria-label*="Telepon:"], button[aria-label*="Phone:"]'
+                        )
+                        .first()
+                        .getAttribute('data-item-id', { timeout: 1200 })
+                        .catch(() => null),
+                      tab
+                        .locator(
+                          'a[data-item-id="authority"], a[data-value="Website"], a[aria-label*="Website"], a[aria-label*="Situs"]'
+                        )
+                        .first()
+                        .getAttribute('href', { timeout: 1200 })
+                        .catch(() => null),
+                      tab
+                        .locator('button[data-item-id="address"]')
+                        .first()
+                        .textContent({ timeout: 1200 })
+                        .catch(() => null),
+                      tab
+                        .locator('button[jsaction*="category"]')
+                        .first()
+                        .textContent({ timeout: 1000 })
+                        .catch(() => null)
+                    ]);
+
+                    if (phoneBtn && !targetItem.phoneRaw) {
+                      targetItem.phoneRaw = phoneBtn
+                        .replace(/^phone:tel:/, '')
+                        .replace(/^phone:/, '')
+                        .trim();
+                    }
+                    if (webLink && !targetItem.websiteRaw) {
+                      targetItem.websiteRaw = webLink.trim();
+                    }
+                    if (
+                      addrBtn?.trim() &&
+                      (!targetItem.address || addrBtn.trim().length > targetItem.address.length)
+                    ) {
+                      targetItem.address = addrBtn.trim();
+                    }
+                    if (catBtn?.trim() && (!targetItem.category || targetItem.category === 'Umum')) {
+                      targetItem.category = catBtn.trim();
+                    }
+                  } catch (err) {
+                    logger.debug('Detail enrichment skipped for item', {
+                      name: targetItem.name,
+                      error: err instanceof Error ? err.message : String(err)
+                    });
+                  }
+                }
+              } finally {
+                await tab.close().catch(() => undefined);
+              }
+            })
+          );
         }
       }
 
-      const placeUrls = await page
-        .locator(GMAPS_SELECTORS.resultCardLink)
-        .evaluateAll((els) =>
-          els
-            .map((el) => (el as HTMLAnchorElement).href)
-            .filter((href) => Boolean(href))
-        );
-
-      const uniqueUrls = Array.from(new Set(placeUrls));
       let savedCount = 0;
       let minLat = Infinity;
       let maxLat = -Infinity;
       let minLng = Infinity;
       let maxLng = -Infinity;
 
-      // Fast mode: extract directly from feed cards without opening detail pages
-      if (!includeDetails) {
-        const feedCards = await page.locator('div[role="feed"] > div').evaluateAll((divs) => {
-          const items: Array<{
-            href: string;
-            name: string;
-            rating: number;
-            reviewsCount: number;
-            category: string;
-            address: string;
-          }> = [];
+      for (const item of rawFeedItems) {
+        let coords = extractCoordsFromMapsUrl(item.href);
+        if (!coords) {
+          coords = resolveFallbackCoords(params.districtHint, params.cityHint, params.bbox);
+        }
 
-          for (const card of divs) {
-            const link = card.querySelector('a.hfpxzc') as HTMLAnchorElement | null;
-            if (!link?.href) continue;
-            const name =
-              link.getAttribute('aria-label')?.trim() ||
-              card.querySelector('.qBF1Pd')?.textContent?.trim() ||
-              '';
-            if (!name) continue;
+        minLat = Math.min(minLat, coords.lat);
+        maxLat = Math.max(maxLat, coords.lat);
+        minLng = Math.min(minLng, coords.lng);
+        maxLng = Math.max(maxLng, coords.lng);
 
-            const ratingText =
-              card.querySelector('span.MW4etd')?.textContent?.trim().replace(',', '.') || '0';
-            const rating = Number.parseFloat(ratingText) || 0;
+        const placeId = extractPlaceIdFromMapsUrl(item.href);
+        const { district, city } = parseIndonesianAddress(
+          item.address,
+          params.districtHint,
+          params.cityHint
+        );
 
-            const reviewsText = card.querySelector('span.UY7F9')?.textContent?.replace(/\D/g, '') || '';
-            const reviewsCount = reviewsText ? Number.parseInt(reviewsText, 10) : 0;
-
-            const infoRows = Array.from(card.querySelectorAll('.W4Efsd'))
-              .map((el) => el.textContent?.trim() || '')
-              .filter(Boolean);
-            const firstParts = (infoRows[1] || infoRows[0] || '').split('·').map((s) => s.trim());
-            const category = firstParts[0] || 'Umum';
-            const address = firstParts.slice(1).join(', ') || '';
-
-            items.push({ href: link.href, name, rating, reviewsCount, category, address });
+        const linked = await saveScrapedBusinessToBatch({
+          batchId: params.batchId,
+          userId: params.userId,
+          input: {
+            gmapsPlaceId: placeId,
+            name: item.name,
+            category: item.category,
+            rating: item.rating,
+            reviewsCount: item.reviewsCount,
+            phoneRaw: item.phoneRaw,
+            website: item.websiteRaw,
+            gmapsUrl: item.href,
+            district,
+            city,
+            fullAddress: item.address || `${district}, ${city}`,
+            latitude: coords.lat,
+            longitude: coords.lng
           }
-          return items;
         });
 
-        const seenHref = new Set<string>();
-        for (const item of feedCards) {
-          if (seenHref.has(item.href)) continue;
-          seenHref.add(item.href);
-
-          const coords = extractCoordsFromMapsUrl(item.href);
-          if (!coords) continue;
-
-          minLat = Math.min(minLat, coords.lat);
-          maxLat = Math.max(maxLat, coords.lat);
-          minLng = Math.min(minLng, coords.lng);
-          maxLng = Math.max(maxLng, coords.lng);
-
-          const placeId = extractPlaceIdFromMapsUrl(item.href);
-          const { district, city } = parseIndonesianAddress(
-            item.address,
-            params.districtHint,
-            params.cityHint
-          );
-
-          const linked = await saveScrapedBusinessToBatch({
-            batchId: params.batchId,
-            userId: params.userId,
-            input: {
-              gmapsPlaceId: placeId,
-              name: item.name,
-              category: item.category,
-              rating: item.rating,
-              reviewsCount: item.reviewsCount,
-              phoneRaw: null,
-              website: null,
-              gmapsUrl: item.href,
-              district,
-              city,
-              fullAddress: item.address || `${district}, ${city}`,
-              latitude: coords.lat,
-              longitude: coords.lng
-            }
+        if (linked.isNewLink) {
+          savedCount += 1;
+          await prisma.searchBatch.update({
+            where: { id: params.batchId },
+            data: { totalFound: { increment: 1 } }
           });
-          if (linked.isNewLink) {
-            savedCount += 1;
-            await prisma.searchBatch.update({
-              where: { id: params.batchId },
-              data: { totalFound: { increment: 1 } }
-            });
-          }
         }
-
-        const detectedBbox: BoundingBox | null =
-          Number.isFinite(minLat) && Number.isFinite(maxLat) && minLat < maxLat && minLng < maxLng
-            ? { minLat, maxLat, minLng, maxLng, depth: params.bbox?.depth ?? 0 }
-            : params.bbox;
-
-        return { savedCount, rawListCount: uniqueUrls.length, detectedBbox };
       }
-
-      let cursor = 0;
-      let cancelled = false;
-
-      const processOneUrl = async (detailPage: Page, placeUrl: string) => {
-        if (cancelled) return;
-
-        const placeId = extractPlaceIdFromMapsUrl(placeUrl);
-        const coordsFromLink = extractCoordsFromMapsUrl(placeUrl);
-        if (coordsFromLink) {
-          minLat = Math.min(minLat, coordsFromLink.lat);
-          maxLat = Math.max(maxLat, coordsFromLink.lat);
-          minLng = Math.min(minLng, coordsFromLink.lng);
-          maxLng = Math.max(maxLng, coordsFromLink.lng);
-        }
-
-        try {
-          const freshExisting = await getFreshBusinessByPlaceId(placeId);
-          if (freshExisting) {
-            const linked = await saveScrapedBusinessToBatch({
-              batchId: params.batchId,
-              userId: params.userId,
-              input: {
-                gmapsPlaceId: freshExisting.gmapsPlaceId,
-                name: freshExisting.name,
-                category: freshExisting.category,
-                rating: freshExisting.rating,
-                reviewsCount: freshExisting.reviewsCount,
-                phoneRaw: freshExisting.phoneRaw,
-                website: freshExisting.website,
-                gmapsUrl: freshExisting.gmapsUrl,
-                district: freshExisting.district,
-                city: freshExisting.city,
-                fullAddress: freshExisting.fullAddress,
-                latitude: freshExisting.latitude,
-                longitude: freshExisting.longitude
-              }
-            });
-            if (linked.isNewLink) {
-              savedCount += 1;
-              await prisma.searchBatch.update({
-                where: { id: params.batchId },
-                data: { totalFound: { increment: 1 } }
-              });
-            }
-            return;
-          }
-
-          await detailPage.goto(placeUrl, { waitUntil: 'domcontentloaded', timeout: 25_000 });
-          await detailPage
-            .locator(GMAPS_SELECTORS.detailTitle)
-            .first()
-            .waitFor({ state: 'visible', timeout: 6000 })
-            .catch(() => undefined);
-          await randomDelay(350, 600);
-
-          const detail = await this.extractDetailFromPage(
-            detailPage,
-            placeUrl,
-            params.districtHint,
-            params.cityHint
-          );
-          if (!detail) {
-            await prisma.scrapeError.create({
-              data: {
-                taskId: params.taskId,
-                gmapsPlaceId: placeId,
-                message: 'Gagal mengekstrak detail atau koordinat bisnis dari Google Maps'
-              }
-            });
-            return;
-          }
-
-          minLat = Math.min(minLat, detail.latitude);
-          maxLat = Math.max(maxLat, detail.latitude);
-          minLng = Math.min(minLng, detail.longitude);
-          maxLng = Math.max(maxLng, detail.longitude);
-
-          const linked = await saveScrapedBusinessToBatch({
-            batchId: params.batchId,
-            userId: params.userId,
-            input: detail
-          });
-          if (linked.isNewLink) {
-            savedCount += 1;
-            await prisma.searchBatch.update({
-              where: { id: params.batchId },
-              data: { totalFound: { increment: 1 } }
-            });
-          }
-        } catch (err) {
-          logger.warn('Failed scraping individual business', {
-            batchId: params.batchId,
-            taskId: params.taskId,
-            placeId: placeId ?? undefined,
-            error: err instanceof Error ? err.message : String(err)
-          });
-          await prisma.scrapeError.create({
-            data: {
-              taskId: params.taskId,
-              gmapsPlaceId: placeId,
-              message: err instanceof Error ? err.message : String(err)
-            }
-          });
-        }
-      };
-
-      await page.close();
-
-      const workerPages = await Promise.all(
-        Array.from({ length: Math.min(DETAIL_CONCURRENCY, Math.max(1, uniqueUrls.length)) }, () =>
-          context.newPage()
-        )
-      );
-
-      await Promise.all(
-        workerPages.map(async (detailPage) => {
-          while (true) {
-            const idx = cursor++;
-            if (idx >= uniqueUrls.length || cancelled) break;
-
-            if (idx % 5 === 0) {
-              const batchState = await prisma.searchBatch.findUnique({
-                where: { id: params.batchId },
-                select: { status: true }
-              });
-              if (batchState?.status === 'cancelled') {
-                cancelled = true;
-                break;
-              }
-            }
-
-            await processOneUrl(detailPage, uniqueUrls[idx]);
-          }
-        })
-      );
 
       const detectedBbox: BoundingBox | null =
         Number.isFinite(minLat) && Number.isFinite(maxLat) && minLat < maxLat && minLng < maxLng
           ? { minLat, maxLat, minLng, maxLng, depth: params.bbox?.depth ?? 0 }
           : params.bbox;
 
-      return { savedCount, rawListCount: uniqueUrls.length, detectedBbox };
+      return { savedCount, rawListCount: rawFeedItems.length, detectedBbox };
     } finally {
-      await context.close();
+      await context.close().catch(() => undefined);
     }
   }
 
@@ -562,11 +703,8 @@ export class GmapsScraper {
     const coords =
       extractCoordsFromMapsUrl(placeUrl) ??
       extractCoordsFromMapsUrl(currentUrl) ??
-      (ogImageContent ? extractCoordsFromMapsUrl(ogImageContent) : null);
-
-    if (!coords) {
-      return null;
-    }
+      (ogImageContent ? extractCoordsFromMapsUrl(ogImageContent) : null) ??
+      resolveFallbackCoords(districtHint, cityHint, null);
 
     const gmapsPlaceId =
       extractPlaceIdFromMapsUrl(currentUrl) ?? extractPlaceIdFromMapsUrl(placeUrl);
