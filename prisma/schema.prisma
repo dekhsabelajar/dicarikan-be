@@ -116,9 +116,10 @@ model SearchBatch {
   id           String        @id @default(cuid())
   sessionId    String        @map("session_id")
   userId       String        @map("user_id")
-  keyword      String
-  location     String
-  status       BatchStatus   @default(queued)
+  keyword        String
+  location       String
+  includeDetails Boolean       @default(true) @map("include_details")
+  status         BatchStatus   @default(queued)
   tasksTotal   Int           @default(0) @map("tasks_total")
   tasksDone    Int           @default(0) @map("tasks_done")
   totalFound   Int           @default(0) @map("total_found")

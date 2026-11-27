@@ -149,7 +149,8 @@ export async function processBatch(batchId: string, scraper: GmapsScraper): Prom
           queryText: nextTask.queryText,
           districtHint: nextTask.districtHint,
           cityHint: nextTask.cityHint,
-          bbox
+          bbox,
+          includeDetails: batch.includeDetails
         });
 
         await prisma.scrapeTask.update({

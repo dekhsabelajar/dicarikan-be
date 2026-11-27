@@ -23,7 +23,8 @@ const createSearchSchema = z.object({
     .array(z.string().trim().min(1).max(100))
     .min(1, 'Minimal 1 keyword wajib diisi')
     .max(20, 'Maksimal 20 keyword per pencarian'),
-  location: z.string().trim().min(2, 'Lokasi wajib diisi').max(150)
+  location: z.string().trim().min(2, 'Lokasi wajib diisi').max(150),
+  include_details: z.boolean().optional().default(true)
 });
 
 searchesRouter.post('/searches', async (req, res, next) => {
@@ -53,6 +54,7 @@ searchesRouter.post('/searches', async (req, res, next) => {
             userId,
             keyword,
             location: body.location,
+            includeDetails: body.include_details,
             status: 'queued',
             tasksTotal: plannedTasks.length,
             tasksDone: 0,

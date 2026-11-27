@@ -111,7 +111,9 @@ export class GmapsScraper {
     districtHint: string | null;
     cityHint: string | null;
     bbox: BoundingBox | null;
+    includeDetails?: boolean;
   }): Promise<{ savedCount: number; rawListCount: number; detectedBbox: BoundingBox | null }> {
+    const includeDetails = params.includeDetails !== false;
     const context = await this.createContext();
     const page = await context.newPage();
 
@@ -221,6 +223,102 @@ export class GmapsScraper {
       let maxLat = -Infinity;
       let minLng = Infinity;
       let maxLng = -Infinity;
+
+      // Fast mode: extract directly from feed cards without opening detail pages
+      if (!includeDetails) {
+        const feedCards = await page.locator('div[role="feed"] > div').evaluateAll((divs) => {
+          const items: Array<{
+            href: string;
+            name: string;
+            rating: number;
+            reviewsCount: number;
+            category: string;
+            address: string;
+          }> = [];
+
+          for (const card of divs) {
+            const link = card.querySelector('a.hfpxzc') as HTMLAnchorElement | null;
+            if (!link?.href) continue;
+            const name =
+              link.getAttribute('aria-label')?.trim() ||
+              card.querySelector('.qBF1Pd')?.textContent?.trim() ||
+              '';
+            if (!name) continue;
+
+            const ratingText =
+              card.querySelector('span.MW4etd')?.textContent?.trim().replace(',', '.') || '0';
+            const rating = Number.parseFloat(ratingText) || 0;
+
+            const reviewsText = card.querySelector('span.UY7F9')?.textContent?.replace(/\D/g, '') || '';
+            const reviewsCount = reviewsText ? Number.parseInt(reviewsText, 10) : 0;
+
+            const infoRows = Array.from(card.querySelectorAll('.W4Efsd'))
+              .map((el) => el.textContent?.trim() || '')
+              .filter(Boolean);
+            const firstParts = (infoRows[1] || infoRows[0] || '').split('·').map((s) => s.trim());
+            const category = firstParts[0] || 'Umum';
+            const address = firstParts.slice(1).join(', ') || '';
+
+            items.push({ href: link.href, name, rating, reviewsCount, category, address });
+          }
+          return items;
+        });
+
+        const seenHref = new Set<string>();
+        for (const item of feedCards) {
+          if (seenHref.has(item.href)) continue;
+          seenHref.add(item.href);
+
+          const coords = extractCoordsFromMapsUrl(item.href);
+          if (!coords) continue;
+
+          minLat = Math.min(minLat, coords.lat);
+          maxLat = Math.max(maxLat, coords.lat);
+          minLng = Math.min(minLng, coords.lng);
+          maxLng = Math.max(maxLng, coords.lng);
+
+          const placeId = extractPlaceIdFromMapsUrl(item.href);
+          const { district, city } = parseIndonesianAddress(
+            item.address,
+            params.districtHint,
+            params.cityHint
+          );
+
+          const linked = await saveScrapedBusinessToBatch({
+            batchId: params.batchId,
+            userId: params.userId,
+            input: {
+              gmapsPlaceId: placeId,
+              name: item.name,
+              category: item.category,
+              rating: item.rating,
+              reviewsCount: item.reviewsCount,
+              phoneRaw: null,
+              website: null,
+              gmapsUrl: item.href,
+              district,
+              city,
+              fullAddress: item.address || `${district}, ${city}`,
+              latitude: coords.lat,
+              longitude: coords.lng
+            }
+          });
+          if (linked.isNewLink) {
+            savedCount += 1;
+            await prisma.searchBatch.update({
+              where: { id: params.batchId },
+              data: { totalFound: { increment: 1 } }
+            });
+          }
+        }
+
+        const detectedBbox: BoundingBox | null =
+          Number.isFinite(minLat) && Number.isFinite(maxLat) && minLat < maxLat && minLng < maxLng
+            ? { minLat, maxLat, minLng, maxLng, depth: params.bbox?.depth ?? 0 }
+            : params.bbox;
+
+        return { savedCount, rawListCount: uniqueUrls.length, detectedBbox };
+      }
 
       let cursor = 0;
       let cancelled = false;

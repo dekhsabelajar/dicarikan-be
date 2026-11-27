@@ -68,7 +68,12 @@ export const openApiDocument = {
             items: { type: 'string' },
             example: ['kedai kopi', 'barbershop']
           },
-          location: { type: 'string', example: 'Sleman' }
+          location: { type: 'string', example: 'Sleman' },
+          include_details: {
+            type: 'boolean',
+            default: true,
+            description: 'Jika false, lewati scraping detail telepon dan website agar jauh lebih cepat'
+          }
         }
       },
       PatchLeadRequest: {
