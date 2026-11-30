@@ -33,18 +33,9 @@ export function planScrapeTasks(keyword: string, location: string): PlannedScrap
   const cleanLocation = location.trim();
   const normalizedLoc = normalizeCityKey(cleanLocation);
 
-  // Check exact match or suffix match (e.g. "Sleman, DIY" -> "sleman")
-  const parts = cleanLocation.split(',').map((p) => normalizeCityKey(p));
-  let matchedCityKey: string | null = null;
-
+  // Check exact match on full string (e.g. "sleman" or "jakarta selatan")
   if (INDONESIA_DISTRICTS[normalizedLoc]) {
-    matchedCityKey = normalizedLoc;
-  } else if (parts.length === 1 && INDONESIA_DISTRICTS[parts[0]]) {
-    matchedCityKey = parts[0];
-  }
-
-  if (matchedCityKey) {
-    const districts = INDONESIA_DISTRICTS[matchedCityKey];
+    const districts = INDONESIA_DISTRICTS[normalizedLoc];
     return [
       {
         queryText: `${cleanKeyword} di ${cleanLocation}`,
@@ -61,8 +52,55 @@ export function planScrapeTasks(keyword: string, location: string): PlannedScrap
     ];
   }
 
-  // If user typed "Depok, Sleman", extract districtHint="Depok", cityHint="Sleman"
   const rawParts = cleanLocation.split(',').map((p) => p.trim()).filter(Boolean);
+  const normalizedParts = rawParts.map((p) => normalizeCityKey(p));
+
+  // If 2 parts and first part is NOT in INDONESIA_DISTRICTS but second part IS (e.g. "Depok, Sleman")
+  if (
+    rawParts.length === 2 &&
+    !INDONESIA_DISTRICTS[normalizedParts[0]] &&
+    INDONESIA_DISTRICTS[normalizedParts[1]]
+  ) {
+    return [
+      {
+        queryText: `${cleanKeyword} di ${rawParts[0]}, ${rawParts[1]}`,
+        districtHint: rawParts[0],
+        cityHint: rawParts[1],
+        bbox: null
+      }
+    ];
+  }
+
+  // If one or more parts match INDONESIA_DISTRICTS (e.g. "Yogyakarta, Sleman, Klaten")
+  const matchedCityEntries = rawParts
+    .map((city, idx) => ({ city, norm: normalizedParts[idx] }))
+    .filter((entry) => Boolean(INDONESIA_DISTRICTS[entry.norm]));
+
+  if (matchedCityEntries.length > 0) {
+    const tasks: PlannedScrapeTask[] = [];
+    for (const entry of matchedCityEntries) {
+      const districts = INDONESIA_DISTRICTS[entry.norm];
+      tasks.push({
+        queryText: `${cleanKeyword} di ${entry.city}`,
+        districtHint: null,
+        cityHint: entry.city,
+        bbox: null
+      });
+      if (districts) {
+        for (const district of districts) {
+          tasks.push({
+            queryText: `${cleanKeyword} di ${district}, ${entry.city}`,
+            districtHint: district,
+            cityHint: entry.city,
+            bbox: null
+          });
+        }
+      }
+    }
+    return tasks;
+  }
+
+  // Fallback: If user typed custom location, extract districtHint and cityHint if possible
   const districtHint = rawParts.length >= 2 ? rawParts[0] : null;
   const cityHint = rawParts.length >= 2 ? rawParts.slice(1).join(', ') : cleanLocation;
 

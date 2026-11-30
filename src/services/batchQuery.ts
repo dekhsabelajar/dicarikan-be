@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 export const batchFilterSchema = z.object({
   niche: z.string().trim().optional(),
+  category: z.string().trim().optional(),
   q: z.string().trim().optional(),
   city: z.string().trim().optional(),
   district: z.string().trim().optional(),
@@ -51,6 +52,10 @@ export function buildBatchLeadWhere(
 
   if (filter.district) {
     businessAnd.push({ district: { equals: filter.district, mode: 'insensitive' } });
+  }
+
+  if (filter.category) {
+    businessAnd.push({ category: { equals: filter.category, mode: 'insensitive' } });
   }
 
   if (filter.min_reviews !== undefined && filter.min_reviews > 0) {

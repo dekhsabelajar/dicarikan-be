@@ -161,13 +161,16 @@ batchesRouter.get('/batches/:batchId/businesses', async (req, res, next) => {
       prisma.batchLead.findMany({
         where: { batchId: batch.id },
         select: {
-          business: { select: { city: true, district: true } }
+          business: { select: { city: true, district: true, category: true } }
         }
       })
     ]);
 
     const cities = Array.from(new Set(filterOptionsRaw.map((r) => r.business.city))).sort();
     const districts = Array.from(new Set(filterOptionsRaw.map((r) => r.business.district))).sort();
+    const categories = Array.from(
+      new Set(filterOptionsRaw.map((r) => r.business.category).filter(Boolean))
+    ).sort();
 
     const items = rows.map((r) => ({
       batch_lead_id: r.id,
@@ -208,7 +211,7 @@ batchesRouter.get('/batches/:batchId/businesses', async (req, res, next) => {
       res,
       {
         items,
-        filters: { cities, districts }
+        filters: { cities, districts, categories }
       },
       {
         page: filter.page,

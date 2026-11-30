@@ -114,5 +114,30 @@ export const INDONESIA_DISTRICTS: Record<string, string[]> = {
   ],
   solo: [
     'Banjarsari', 'Jebres', 'Laweyan', 'Pasar Kliwon', 'Serengan'
+  ],
+  klaten: [
+    'Bayat', 'Cawas', 'Ceper', 'Delanggu', 'Gantiwarno', 'Jatinom', 'Jogonalan',
+    'Juwiring', 'Kalikotes', 'Karanganom', 'Karangdowo', 'Karangnongko', 'Kebonarum',
+    'Kemalang', 'Klaten Selatan', 'Klaten Tengah', 'Klaten Utara', 'Manisrenggo',
+    'Ngawen', 'Pedan', 'Polanharjo', 'Prambanan', 'Trucuk', 'Tulung', 'Wedi', 'Wonosari'
+  ],
+  magelang: [
+    'Magelang Selatan', 'Magelang Tengah', 'Magelang Utara', 'Mertoyudan',
+    'Borobudur', 'Mungkid', 'Muntilan', 'Secang'
+  ],
+  'kulon progo': [
+    'Wates', 'Pengasih', 'Sentolo', 'Galur', 'Lendah', 'Panjatan', 'Temon',
+    'Kokap', 'Girimulyo', 'Nanggulan', 'Samigaluh', 'Kalibawang'
+  ],
+  gunungkidul: [
+    'Wonosari', 'Playen', 'Patuk', 'Paliyan', 'Panggang', 'Tepus', 'Semanu',
+    'Karangmojo', 'Ponjong', 'Rongkop', 'Semin', 'Ngawen', 'Gedangsari',
+    'Saptosari', 'Girisubo', 'Tanjungsari', 'Purwosari', 'Nglipar'
+  ],
+  purwokerto: [
+    'Purwokerto Barat', 'Purwokerto Selatan', 'Purwokerto Timur', 'Purwokerto Utara'
+  ],
+  salatiga: [
+    'Argomulyo', 'Tingkir', 'Sidomukti', 'Sidorejo'
   ]
 };

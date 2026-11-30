@@ -226,12 +226,15 @@ searchesRouter.get('/sessions/:sessionId/businesses', async (req, res, next) => 
       }),
       prisma.batchLead.findMany({
         where: { batchId: { in: batchIds } },
-        select: { business: { select: { city: true, district: true } } }
+        select: { business: { select: { city: true, district: true, category: true } } }
       })
     ]);
 
     const cities = Array.from(new Set(filterOptionsRaw.map((r) => r.business.city))).sort();
     const districts = Array.from(new Set(filterOptionsRaw.map((r) => r.business.district))).sort();
+    const categories = Array.from(
+      new Set(filterOptionsRaw.map((r) => r.business.category).filter(Boolean))
+    ).sort();
 
     const items = rows.map((r) => ({
       batch_lead_id: r.id,
@@ -270,7 +273,7 @@ searchesRouter.get('/sessions/:sessionId/businesses', async (req, res, next) => 
 
     sendSuccess(
       res,
-      { items, filters: { cities, districts, niches: session.batches.map((b) => b.keyword) } },
+      { items, filters: { cities, districts, categories, niches: session.batches.map((b) => b.keyword) } },
       { page: filter.page, limit: filter.limit, total, total_pages: Math.ceil(total / filter.limit) }
     );
   } catch (err) {
