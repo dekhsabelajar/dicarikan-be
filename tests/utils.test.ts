@@ -24,6 +24,19 @@ describe('Domain & Phone & Text Utilities', () => {
     const empty = normalizeIndonesianPhone('');
     expect(empty.phoneE164).toBeNull();
     expect(empty.phoneIsMobile).toBe(false);
+
+    // Test resilient extraction from address/card concatenated text
+    const dirty1 = normalizeIndonesianPhone('Jl. Danurejan DN III No.3740811-2936-885');
+    expect(dirty1.phoneE164).toBe('628112936885');
+    expect(dirty1.phoneIsMobile).toBe(true);
+
+    const dirty2 = normalizeIndonesianPhone('Sapen, GK I No.471, RT.27/RW.080812-2698-3104');
+    expect(dirty2.phoneE164).toBe('6281226983104');
+    expect(dirty2.phoneIsMobile).toBe(true);
+
+    const dirty3 = normalizeIndonesianPhone('CASAKITA 1 Kost4,5(211)Hotel0819-9629-9990');
+    expect(dirty3.phoneE164).toBe('6281996299990');
+    expect(dirty3.phoneIsMobile).toBe(true);
   });
 
   it('excludes generic domains and extracts custom domains', () => {

@@ -378,26 +378,67 @@ export class GmapsScraper {
           let address = '';
           let phoneRaw = '';
 
-          const bodyDivs = Array.from(card.querySelectorAll('div.fontBodyMedium, .W4Efsd'));
-          for (const bDiv of bodyDivs) {
-            const text = bDiv.textContent?.trim() || '';
-            if (!text) continue;
-            const parts = text
-              .split('·')
-              .map((s) => s.trim())
-              .filter(Boolean);
-            for (const p of parts) {
-              if (
-                !category &&
-                !phonePattern.test(p) &&
-                !p.startsWith('Rp') &&
-                !p.startsWith('$')
-              ) {
-                category = p;
-              } else if (phonePattern.test(p) && p.replace(/\D/g, '').length >= 7) {
-                if (!phoneRaw) phoneRaw = p;
-              } else if (!address && !p.startsWith('Rp') && !p.startsWith('$') && p !== category) {
-                address = p;
+          // 1. Structured extraction via card fontBodyMedium metadata
+          const bodyDiv = card.querySelector('div.fontBodyMedium');
+          if (bodyDiv) {
+            const children = Array.from(bodyDiv.children).filter((c) => c instanceof HTMLElement);
+            if (children.length > 0) {
+              const lastChild = children[children.length - 1];
+              const lastChildren = Array.from(lastChild.children).filter((c) => c instanceof HTMLElement);
+              if (lastChildren.length > 0) {
+                const firstOfLast = (lastChildren[0].textContent || '')
+                  .replace(/[\uE000-\uF8FF]+/g, '')
+                  .trim();
+                const partsFirst = firstOfLast.split('·').map((p) => p.trim()).filter(Boolean);
+                if (partsFirst.length > 0) {
+                  category = partsFirst[0];
+                }
+                if (partsFirst.length > 1) {
+                  for (const candidate of partsFirst.slice(1)) {
+                    if (!candidate.startsWith('Rp') && !candidate.startsWith('$')) {
+                      address = candidate;
+                      break;
+                    }
+                  }
+                }
+
+                const lastOfLast = (lastChildren[lastChildren.length - 1].textContent || '')
+                  .replace(/[\uE000-\uF8FF]+/g, '')
+                  .trim();
+                const matchPhone = lastOfLast.match(/(?:\+62|62|0|\(0)[\s\-()]*(?:8[1-35-9]|[2-9]\d?)[\s\-().\d]{6,}\d/);
+                if (matchPhone) {
+                  phoneRaw = matchPhone[0].trim();
+                }
+              }
+            }
+          }
+
+          // 2. Fallback scan inside card text if not yet resolved
+          if (!category || !phoneRaw) {
+            const bodyDivs = Array.from(card.querySelectorAll('div.fontBodyMedium, .W4Efsd'));
+            for (const bDiv of bodyDivs) {
+              const text = (bDiv.textContent || '').replace(/[\uE000-\uF8FF]+/g, '').trim();
+              if (!text) continue;
+              const parts = text
+                .split('·')
+                .map((s) => s.trim())
+                .filter(Boolean);
+              for (const p of parts) {
+                const phoneMatch = p.match(/(?:\+62|62|0|\(0)[\s\-()]*(?:8[1-35-9]|[2-9]\d?)[\s\-().\d]{6,}\d/);
+                if (phoneMatch && !phoneRaw) {
+                  phoneRaw = phoneMatch[0].trim();
+                } else if (
+                  !category &&
+                  !phoneMatch &&
+                  !p.startsWith('Rp') &&
+                  !p.startsWith('$') &&
+                  p.length < 50 &&
+                  !/\d{2,}/.test(p)
+                ) {
+                  category = p;
+                } else if (!address && !p.startsWith('Rp') && !p.startsWith('$') && p !== category && !phoneMatch) {
+                  address = p;
+                }
               }
             }
           }
@@ -484,14 +525,16 @@ export class GmapsScraper {
                       .waitFor({ state: 'attached', timeout: 2200 })
                       .catch(() => undefined);
 
-                    const [phoneBtn, webLink, addrBtn, catBtn] = await Promise.all([
-                      tab
-                        .locator(
-                          'button[data-item-id^="phone:"], button[data-item-id^="phone:tel:"], button[aria-label*="Telepon:"], button[aria-label*="Phone:"]'
-                        )
-                        .first()
-                        .getAttribute('data-item-id', { timeout: 1200 })
-                        .catch(() => null),
+                    const phoneLocator = tab
+                      .locator(
+                        'button[data-item-id^="phone:"], button[data-item-id^="phone:tel:"], button[aria-label*="Telepon:"], button[aria-label*="Phone:"]'
+                      )
+                      .first();
+
+                    const [phoneBtnId, phoneBtnAria, phoneBtnText, webLink, addrBtn, catBtn] = await Promise.all([
+                      phoneLocator.getAttribute('data-item-id', { timeout: 1200 }).catch(() => null),
+                      phoneLocator.getAttribute('aria-label', { timeout: 1200 }).catch(() => null),
+                      phoneLocator.textContent({ timeout: 1200 }).catch(() => null),
                       tab
                         .locator(
                           'a[data-item-id="authority"], a[data-value="Website"], a[aria-label*="Website"], a[aria-label*="Situs"]'
@@ -511,11 +554,18 @@ export class GmapsScraper {
                         .catch(() => null)
                     ]);
 
-                    if (phoneBtn && !targetItem.phoneRaw) {
-                      targetItem.phoneRaw = phoneBtn
-                        .replace(/^phone:tel:/, '')
-                        .replace(/^phone:/, '')
-                        .trim();
+                    let detailPhone = '';
+                    if (phoneBtnId) {
+                      detailPhone = phoneBtnId.replace(/^phone:tel:/, '').replace(/^phone:/, '').trim();
+                    } else if (phoneBtnAria) {
+                      detailPhone = phoneBtnAria.replace(/^(?:Telepon|Phone):\s*/i, '').trim();
+                    } else if (phoneBtnText) {
+                      detailPhone = phoneBtnText.replace(/[\uE000-\uF8FF]+/g, '').trim();
+                    }
+
+                    if (detailPhone) {
+                      // Authoritative phone from detail page
+                      targetItem.phoneRaw = detailPhone;
                     }
                     if (webLink && !targetItem.websiteRaw) {
                       targetItem.websiteRaw = webLink.trim();
@@ -524,10 +574,10 @@ export class GmapsScraper {
                       addrBtn?.trim() &&
                       (!targetItem.address || addrBtn.trim().length > targetItem.address.length)
                     ) {
-                      targetItem.address = addrBtn.trim();
+                      targetItem.address = addrBtn.replace(/[\uE000-\uF8FF]+/g, '').trim();
                     }
-                    if (catBtn?.trim() && (!targetItem.category || targetItem.category === 'Umum')) {
-                      targetItem.category = catBtn.trim();
+                    if (catBtn?.trim()) {
+                      targetItem.category = catBtn.replace(/[\uE000-\uF8FF]+/g, '').trim();
                     }
                   } catch (err) {
                     logger.debug('Detail enrichment skipped for item', {
@@ -642,12 +692,16 @@ export class GmapsScraper {
       .waitFor({ state: 'attached', timeout: 2000 })
       .catch(() => undefined);
 
+    const phoneLocator = page.locator(GMAPS_SELECTORS.detailPhoneButton).first();
+
     const [
       categoryRaw,
       ratingRaw,
       reviewsAriaRaw,
       addressRaw,
-      phoneAttrRaw,
+      phoneBtnId,
+      phoneBtnAria,
+      phoneBtnText,
       websiteRaw,
       ogImageContent
     ] = await Promise.all([
@@ -671,11 +725,9 @@ export class GmapsScraper {
         .first()
         .textContent({ timeout: 1500 })
         .catch(() => null),
-      page
-        .locator(GMAPS_SELECTORS.detailPhoneButton)
-        .first()
-        .getAttribute('data-item-id', { timeout: 1200 })
-        .catch(() => null),
+      phoneLocator.getAttribute('data-item-id', { timeout: 1200 }).catch(() => null),
+      phoneLocator.getAttribute('aria-label', { timeout: 1200 }).catch(() => null),
+      phoneLocator.textContent({ timeout: 1200 }).catch(() => null),
       page
         .locator(GMAPS_SELECTORS.detailWebsiteLink)
         .first()
@@ -693,10 +745,14 @@ export class GmapsScraper {
     const reviewsDigits = (reviewsAriaRaw || '').replace(/\D/g, '');
     const reviewsCount = reviewsDigits ? Number.parseInt(reviewsDigits, 10) : 0;
     const addressText = addressRaw?.trim() || '';
-    const phoneAttr = phoneAttrRaw || '';
-    const phoneRaw = phoneAttr.startsWith('phone:tel:')
-      ? phoneAttr.replace('phone:tel:', '').trim()
-      : null;
+    let phoneRaw: string | null = null;
+    if (phoneBtnId) {
+      phoneRaw = phoneBtnId.replace(/^phone:tel:/, '').replace(/^phone:/, '').trim() || null;
+    } else if (phoneBtnAria) {
+      phoneRaw = phoneBtnAria.replace(/^(?:Telepon|Phone):\s*/i, '').trim() || null;
+    } else if (phoneBtnText) {
+      phoneRaw = phoneBtnText.replace(/[\uE000-\uF8FF]+/g, '').trim() || null;
+    }
     const website = websiteRaw || null;
 
     const currentUrl = page.url();
